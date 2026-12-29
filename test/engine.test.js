@@ -1,0 +1,123 @@
+'use strict';
+const test = require('node:test'), A = require('node:assert/strict');
+const E = require('../js/engine.js'), B = require('../js/bot.js');
+const mk = (o = {}) => { const s = E.newGame({ seed: 'T', opponents: 1, ...o }); s.active = 0; return s; };
+const dice = (s, d) => { s.dice = d; s.phase = 'white'; s.marked = false; s.events = []; };
+
+test('行方向：红黄 2→12，绿蓝 12→2', () => {
+  A.deepEqual([0, 1, 2, 3].map(r => [E.num(r, 0), E.num(r, 10)]), [[2, 12], [2, 12], [12, 2], [12, 2]]);
+});
+test('计分表 1..12 与罚分', () => {
+  A.deepEqual([...Array(13).keys()].map(E.tri), [0, 1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 66, 78]);
+  const p = mk().players[0];
+  p.rows = [[0, 1, 2, 3], [0, 1, 2], [0, 1, 2, 3, 4, 5, 6, 7], [0, 1, 2, 3, 4, 5, 6]]; p.pen = 2;
+  A.equal(E.score(p), 10 + 6 + 36 + 28 - 10); // 规则书示例 70 分
+});
+test('调研示例：白 2、4 红 5，先红 6，再可选 7 或 9', () => {
+  const s = mk(); dice(s, [2, 4, 5, 1, 1, 1]);
+  A.ok(E.resolveWhite(s, [{ r: 0, n: 6 }, null]));
+  A.deepEqual(E.colorOptions(s, 0).filter(o => o.r === 0).map(o => o.n), [7, 9]);
+  A.ok(E.resolveColor(s, { r: 0, n: 9 }));
+  A.equal(E.why(s, 0, 0, 7), 'passed'); // 跳过不能补
+  A.equal(s.players[0].pen, 0);
+});
+test('降序行跳过也不能补', () => {
+  const s = mk(); s.players[0].rows[2] = [E.idx(2, 8)];
+  A.equal(E.why(s, 0, 2, 9), 'passed'); A.equal(E.why(s, 0, 2, 7), '');
+});
+test('同点白骰不产生重复选项', () => {
+  const s = mk(); dice(s, [3, 3, 4, 4, 4, 4]);
+  A.equal(E.whiteOptions(s, 0).length, 4);
+  A.equal(E.colorOptions(s, 0).length, 4);
+});
+test('行动玩家两次不划记罚，非行动玩家不记罚；非法与重复提交被拒', () => {
+  const s = mk(); dice(s, [2, 3, 1, 1, 1, 1]);
+  A.equal(E.resolveColor(s, null), false);
+  A.equal(E.resolveWhite(s, [{ r: 0, n: 9 }, null]), false);
+  A.ok(E.resolveWhite(s, [null, null])); A.equal(E.resolveWhite(s, [null, null]), false);
+  A.ok(E.resolveColor(s, null)); A.equal(E.resolveColor(s, null), false);
+  A.deepEqual(s.players.map(p => p.pen), [1, 0]);
+  A.equal(s.active, 1); A.equal(s.phase, 'ready');
+});
+test('白骰已划，彩骰放弃不罚', () => {
+  const s = mk(); dice(s, [2, 3, 1, 1, 1, 1]);
+  E.resolveWhite(s, [{ r: 1, n: 5 }, null]); E.resolveColor(s, null);
+  A.equal(s.players[0].pen, 0);
+});
+test('最右格需先有 5 个记号；锁标计一个记号并关闭该色', () => {
+  const s = mk(); dice(s, [6, 6, 1, 1, 1, 1]);
+  s.players[0].rows[0] = [0, 1, 2, 3]; A.equal(E.why(s, 0, 0, 12), 'need5');
+  s.players[0].rows[0].push(4); A.equal(E.why(s, 0, 0, 12), '');
+  E.resolveWhite(s, [{ r: 0, n: 12 }, null]);
+  A.equal(E.count(s.players[0], 0), 7); A.equal(E.rowScore(s.players[0], 0), 28);
+  A.equal(s.phase, 'color');
+  A.ok(!E.colorOptions(s, 0).some(o => o.r === 0)); A.equal(E.why(s, 1, 0, 9), 'locked');
+});
+test('多人可同时锁同一行；只有划了末格的人得锁标', () => {
+  const s = mk({ opponents: 2 }); dice(s, [6, 6, 1, 1, 1, 1]);
+  s.players[0].rows[0] = [0, 1, 2, 3, 4]; s.players[1].rows[0] = [1, 2, 3, 4, 5]; s.players[2].rows[0] = [1];
+  E.resolveWhite(s, [{ r: 0, n: 12 }, { r: 0, n: 12 }, null]);
+  A.deepEqual(s.players.map(p => E.count(p, 0)), [7, 7, 1]);
+});
+test('第二行锁定立即结束（行动一即终局，不再记罚），可同时锁第三行', () => {
+  const s = mk({ opponents: 2 }); dice(s, [6, 6, 1, 1, 1, 1]);
+  s.locked[2] = true;
+  s.players[1].rows[0] = [0, 1, 2, 3, 4]; s.players[2].rows[1] = [0, 1, 2, 3, 4];
+  E.resolveWhite(s, [null, { r: 0, n: 12 }, { r: 1, n: 12 }]);
+  A.equal(s.phase, 'over'); A.equal(s.end, 'locks'); A.equal(s.players[0].pen, 0);
+  A.deepEqual(s.locked, [true, true, true, false]);
+});
+test('第四次罚分立即结束', () => {
+  const s = mk(); dice(s, [2, 3, 1, 1, 1, 1]); s.players[0].pen = 3;
+  E.resolveWhite(s, [null, null]); E.resolveColor(s, null);
+  A.equal(s.phase, 'over'); A.equal(s.end, 'penalty');
+});
+test('并列同名次', () => A.deepEqual(E.ranking(mk()).map(x => x.rank), [1, 1]));
+
+function play(seed, opponents, level) {
+  const s = E.newGame({ seed, opponents, level });
+  while (s.phase !== 'over') {
+    E.roll(s);
+    A.ok(E.resolveWhite(s, s.players.map((_, p) => B.white(s, p))));
+    if (s.phase === 'color') A.ok(E.resolveColor(s, B.color(s, s.active)));
+    s.players.forEach(p => p.rows.forEach((a, r) => {
+      a.forEach((x, i) => A.ok(!i || x > a[i - 1]));
+      if (p.lock[r]) A.ok(a.length >= 6);
+    }));
+  }
+  return s;
+}
+test('同种子同选择完全复现；异种子不同', () => {
+  A.deepEqual(play('AB', 3), play('AB', 3));
+  A.notDeepEqual(E.rollsFor('AB').slice(), E.rollsFor('AC').slice());
+});
+test('骰子分布均匀', () => {
+  const c = Array(7).fill(0);
+  for (let k = 0; k < 100; k++) E.rollsFor('d' + k).flat().forEach(x => c[x]++);
+  for (let v = 1; v <= 6; v++) A.ok(Math.abs(c[v] / 30000 - 1) < 0.03, String(c));
+});
+test('批量整局：各人数、各难度都能终局', t => {
+  for (const lv of ['easy', 'normal']) for (let o = 1; o <= 4; o++) {
+    let sum = 0, turns = 0, pen = 0; const N = 500;
+    for (let k = 0; k < N; k++) {
+      const s = play('g' + k, o, lv); turns = Math.max(turns, s.turn); pen += s.end === 'penalty';
+      sum += s.players.reduce((a, p) => a + E.score(p), 0) / s.players.length;
+    }
+    A.ok(turns < E.MAX_TURNS);
+    t.diagnostic(`${lv} ${o + 1}人 均分 ${(sum / N).toFixed(1)} 最长 ${turns} 回合 罚分终局 ${pen}/${N}`);
+  }
+});
+test('老手强于新手', t => {
+  let win = 0; const N = 1000;
+  for (let k = 0; k < N; k++) {
+    const s = E.newGame({ seed: 'v' + k, opponents: 1 }), lv = p => ((p + k) % 2 ? 'normal' : 'easy');
+    const as = (p, f) => { s.level = lv(p); return f(s, p); };
+    while (s.phase !== 'over') {
+      E.roll(s); E.resolveWhite(s, [as(0, B.white), as(1, B.white)]);
+      if (s.phase === 'color') E.resolveColor(s, as(s.active, B.color));
+    }
+    const d = E.score(s.players[0]) - E.score(s.players[1]);
+    win += d === 0 ? 0.5 : (d > 0) === (lv(0) === 'normal') ? 1 : 0;
+  }
+  t.diagnostic(`老手胜率 ${(win / N * 100).toFixed(1)}%`); A.ok(win / N > 0.55);
+});
