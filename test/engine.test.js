@@ -121,3 +121,54 @@ test('老手强于新手', t => {
   }
   t.diagnostic(`老手胜率 ${(win / N * 100).toFixed(1)}%`); A.ok(win / N > 0.55);
 });
+
+test('同机多人：名字、人数上限、先手拿手机', () => {
+  const s = E.newGame({ seed: 'M', humans: 3, opponents: 4, names: ['小<b>', '小b', '一二三四五'] });
+  A.deepEqual(s.players.map(p => p.name), ['小b', '玩家2', '一二三四', '阿椒', '老灶']);
+  A.deepEqual(s.players.map(p => p.bot), [false, false, false, true, true]);
+  A.equal(s.seat, s.first < 3 ? s.first : 0);
+  A.equal(E.newGame({ seed: 'M', humans: 5, opponents: 4 }).players.length, 5);
+  A.equal(E.newGame({ seed: 'M', humans: 2, opponents: 0 }).players.length, 2);
+  for (const names of [['玩家2', ''], ['阿椒', '你'], ['1号', '1号']]) A.equal(new Set(E.newGame({ seed: 'M', humans: 2, opponents: 3, names }).players.map(p => p.name)).size, 5);
+});
+test('同机多人：拿手机者先选、行动者最后；决定前不改盘面，选完一起公开', () => {
+  const s = E.newGame({ seed: 'M', humans: 3, opponents: 0 }); s.seat = 0; s.active = 1;
+  E.roll(s);
+  A.deepEqual(s.queue, [0, 2, 1]); A.equal(s.handoff, false);
+  const n = s.dice[0] + s.dice[1], before = JSON.stringify(s.players);
+  A.equal(E.submitWhite(s, { r: 0, n: n === 12 ? 2 : n + 1 }), false);
+  A.ok(E.submitWhite(s, null)); A.equal(s.seat, 2); A.equal(s.handoff, true);
+  A.equal(E.submitWhite(s, null), false); // 没接手机不能选
+  s.handoff = false; const c = E.whiteOptions(s, 2)[0]; A.ok(E.submitWhite(s, c));
+  A.equal(JSON.stringify(s.players), before); A.equal(s.events.length, 0);
+  s.handoff = false; A.ok(E.submitWhite(s, null)); A.equal(s.queue.length, 0);
+  A.ok(E.resolveWhite(s, s.picks)); A.equal(s.players[2].rows[c.r].length, 1);
+  A.equal(s.phase, 'color'); A.equal(s.seat, 1); A.equal(s.handoff, false); // 行动者接着用彩骰
+});
+test('同机多人：无格可划者不接手机；行动者无白格时仍轮到彩骰', () => {
+  const s = E.newGame({ seed: 'M', humans: 3, opponents: 0 }); s.seat = 0; s.active = 1;
+  s.players[1].rows = [[9], [9], [9], [9]]; s.players[2].rows = [[9], [9], [9], [9]];
+  E.roll(s); s.queue.forEach(p => A.ok(p === 0));
+  A.ok(E.submitWhite(s, null)); E.resolveWhite(s, s.picks);
+  A.equal(s.phase, 'color'); A.equal(s.seat, 1); A.equal(s.handoff, true);
+});
+test('旧存档补字段后可继续', () => {
+  const s = mk(); E.roll(s); for (const k of ['seat', 'handoff', 'queue', 'picks']) delete s[k];
+  E.upgrade(s); A.ok(E.submitWhite(s, null)); A.ok(E.resolveWhite(s, s.picks.map(x => x)));
+});
+test('同机多人批量整局：流程不卡死，结果与直接结算一致', () => {
+  for (let h = 2; h <= 5; h++) for (let o = 0; o <= 5 - h; o++) for (let k = 0; k < 60; k++) {
+    const s = E.newGame({ seed: 'h' + k, humans: h, opponents: o, level: 'normal' });
+    while (s.phase !== 'over') {
+      E.roll(s);
+      const want = s.players.map((_, p) => B.white(s, p));
+      while (s.queue.length) { s.handoff = false; A.ok(E.submitWhite(s, B.white(s, s.seat))); }
+      const got = s.players.map((pl, p) => pl.bot ? B.white(s, p) : s.picks[p]);
+      A.deepEqual(got, want); E.resolveWhite(s, got);
+      if (s.phase === 'color') { if (!s.players[s.active].bot) A.equal(s.seat, s.active); E.resolveColor(s, B.color(s, s.active)); }
+    }
+    const solo = E.newGame({ seed: 'h' + k, humans: 1, opponents: h + o - 1, level: 'normal' });
+    while (solo.phase !== 'over') { E.roll(solo); E.resolveWhite(solo, solo.players.map((_, p) => B.white(solo, p))); if (solo.phase === 'color') E.resolveColor(solo, B.color(solo, solo.active)); }
+    A.deepEqual(s.players.map(E.score), solo.players.map(E.score));
+  }
+});

@@ -48,10 +48,11 @@ try {
   await cdp('Runtime.enable'); await cdp('Page.enable'); await cdp('Network.enable');
   await size(390, 844);
   const url = pathToFileURL(join(root, 'index.html')).href; await nav(url);
+  assert.deepEqual(await js(`['roll','pick','pass','mark','pen','lock','end'].filter(k=>Sound.play(k)!==true)`), []); assert.equal(await js(`Sound.play('none')`), false);
   for (const [w, h] of SIZES) { await size(w, h); await wait(60); await layout('首页' + w); if (w < 500) await shot('home-' + w + "x" + h); }
   await size(390, 844);
   await js(`document.querySelector('#seed').focus()`); await cdp('Input.insertText', { text: 'demo-<1>' });
-  await tap('[data-v="4"]'); await tap('[data-a=new]');
+  await tap('[data-k=opp][data-v="4"]'); await tap('[data-a=new]');
   for (let i = 0; i < 5; i++) {
     for (const [w, h] of SIZES) { await size(w, h); await wait(40); await layout('教程' + i + w); }
     await size(390, 844); await wait(210);
@@ -104,6 +105,48 @@ try {
   assert.ok(await js(`!!document.querySelector('[data-a=resume]')`));
   await tap('[data-a=new]'); await wait(50); await tap('[data-a=newok]'); await wait(400); assert.notEqual((await game()).seed, 'DEMO1');
   await tap('[data-a=exit]'); await tap('[data-a=drop]'); await wait(350); assert.equal(await game(), null); ok('退出确认：继续、保存、放弃；覆盖旧局确认；新局换种子');
+
+  // 键盘：1–4 选行，退格撤回，回车掷骰与确认；焦点留在主按钮
+  const key = async (k, code) => { for (const type of ['keyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key: k, windowsVirtualKeyCode: code, text: type === 'keyDown' && k.length === 1 ? k : k === 'Enter' && type === 'keyDown' ? '\r' : undefined }); };
+  await tap('[data-a=new]'); await wait(400); await js('document.activeElement.blur()'); await key('Enter', 13); await wait(400);
+  assert.equal((await game()).phase, 'white');
+  await key('1', 49); assert.ok(await js(`!!document.querySelector('.cell.sel')`)); await key('Backspace', 8); assert.equal(await js(`!!document.querySelector('.cell.sel')`), false);
+  await key('3', 51); await key('Enter', 13); await wait(450); assert.equal((await game()).players[0].rows[2].length, 1);
+  assert.match(await js(`document.querySelector('[data-row="2"]').getAttribute('aria-label')`), /青蔬，绿行，已划 \d+，1 个记号，1 分/);
+  await tap('[data-a=exit]'); assert.equal(await js(`document.querySelector('[data-a=sound]').textContent`), '声音：开'); await tap('[data-a=sound]');
+  assert.equal(await js(`document.querySelector('[data-a=sound]').textContent`), '声音：关'); await tap('[data-a=drop]'); await wait(350); ok('键盘操作、读屏行说明、声音开关');
+
+  // 同机多人：3 真人 + 1 电脑
+  const bestBefore = await js(`localStorage.getItem('yeshi.best')`);
+  await tap('[data-k=humans][data-v="3"]'); await tap('[data-k=opp][data-v="1"]');
+  await js(`document.querySelector('[data-name="0"]').focus()`); await cdp('Input.insertText', { text: '红豆' });
+  await js(`document.querySelector('[data-name="1"]').focus()`); await cdp('Input.insertText', { text: '一二三四' });
+  for (const [w, h] of SIZES) { await size(w, h); await wait(40); await layout('多人首页' + w); await shot('multi-home-' + w + 'x' + h); } await size(390, 844);
+  await tap('[data-a=new]'); await wait(400);
+  let mt = {}, m = 0;
+  while ((g = await game())) {
+    assert.ok(m++ < 900);
+    if (g.handoff) {
+      const kind = 'hand-' + g.phase;
+      assert.equal(await js(`document.querySelectorAll('.opt,.cell.can').length`), 0);
+      if (!mt[kind]) { mt[kind] = 1; for (const [w, h] of SIZES) { await size(w, h); await wait(40); await layout(kind + w, true); await shot(kind + '-' + w + 'x' + h); } await size(390, 844); }
+      if (!mt.secret && g.picks.some(Boolean)) { mt.secret = 1; assert.equal(g.events.length, 0); assert.equal(await js(`[...document.querySelectorAll('.chip .ca')].some(e=>/[红黄绿蓝]/.test(e.textContent))`), false);
+        await nav(url); await tap('[data-a=resume]'); await wait(320); assert.deepEqual(await game(), g); }
+      const seat = g.seat; await tap('[data-a=take]', 3); await wait(270); g = await game(); assert.equal(g.seat, seat); assert.equal(g.handoff, false); continue;
+    }
+    if (g.phase === 'ready') { await tap('[data-a=roll]'); await wait(370); continue; }
+    if (!mt.lay && g.turn >= 3) { mt.lay = 1; for (const [w, h] of SIZES) { await size(w, h); await wait(40); await layout('多人选择' + w, true); await shot('multi-' + w + 'x' + h); } await size(390, 844); }
+    const o = await js(`(()=>{const f=b=>/跳(\\d+)/.test(b.textContent)?+RegExp.$1:0;const a=[...document.querySelectorAll('.opt:not(:disabled)')].sort((x,y)=>f(x)-f(y))[0];return a&&[f(a),a.dataset.key]})()`);
+    if (o && o[0] <= 3) await tap(`[data-key="${o[1]}"]`);
+    await tap('[data-a=ok]'); await wait(420);
+    if (await js(`document.querySelector('.tip')?.classList.contains('warn')||false`)) { await tap('[data-a=ok]'); await wait(420); }
+  }
+  for (const k of ['hand-white', 'secret', 'lay']) assert.ok(mt[k], '多人未覆盖 ' + k);
+  for (const [w, h] of SIZES) { await size(w, h); await wait(40); await layout('多人结算' + w); await shot('multi-over-' + w + 'x' + h); } await size(390, 844);
+  assert.equal(await js(`localStorage.getItem('yeshi.best')`), bestBefore);
+  await tap('[data-a=sheet]'); const t1 = await js(`document.querySelector('.dlg h2').textContent`); await tap('[data-a=next]'); assert.notEqual(await js(`document.querySelector('.dlg h2').textContent`), t1); await tap('[data-a=close]'); await wait(250);
+  await tap('[data-a=again]'); await wait(400); g = await game(); assert.deepEqual(g.players.map(p => p.name), ['红豆', '一二三四', '玩家3', '阿椒']);
+  await tap('[data-a=exit]'); await tap('[data-a=drop]'); await wait(350); await tap('[data-k=humans][data-v="1"]'); ok('同机多人（3 真人 1 电脑）打完整局：交接、保密、刷新续局、结算、重试');
   await tap('[data-a=calm]'); await tap('[data-a=new]'); await wait(400); await tap('[data-a=roll]');
   assert.equal(await js(`getComputedStyle(document.querySelector('.die')).animationName`), 'none'); ok('减少动态效果');
 

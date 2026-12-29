@@ -44,16 +44,30 @@
     return p;
   }
 
+  /* 名字最多 4 字，去掉标记符号；空名或重名改用默认名 */
+  function humanNames(n, given) {
+    var out = [];
+    if (n === 1) return ['你'];
+    for (var p = 0; p < n; p++) {
+      var t = Array.from(String((given && given[p]) || '').replace(/[<>&"'`\s]/g, '')).slice(0, 4).join('');
+      out.push(t && out.indexOf(t) < 0 && NAMES.indexOf(t) < 0 ? t : '玩家' + (p + 1));
+    }
+    return out.map(function (t, p) { return out.indexOf(t) === p ? t : (p + 1) + '号'; });
+  }
+
   function newGame(o) {
-    var count = Math.max(2, Math.min(5, (o.opponents || 1) + 1)), players = [];
+    var humans = Math.max(1, Math.min(5, o.humans || 1));
+    var bots = Math.max(humans === 1 ? 1 : 0, Math.min(5 - humans, o.opponents || 0));
+    var count = humans + bots, names = humanNames(humans, o.names), players = [];
     for (var p = 0; p < count; p++) {
-      players.push({ name: NAMES[p], bot: p > 0, rows: [[], [], [], []], lock: [false, false, false, false], pen: 0 });
+      players.push({ name: p < humans ? names[p] : NAMES[p - humans + 1], bot: p >= humans, rows: [[], [], [], []], lock: [false, false, false, false], pen: 0 });
     }
     var seed = String(o.seed), first = starter(seed, count);
     return {
       v: 1, seed: seed, level: o.level === 'easy' ? 'easy' : 'normal', players: players,
       first: first, active: first, turn: 0, phase: 'ready', dice: null,
-      locked: [false, false, false, false], marked: false, events: [], end: null, recorded: false
+      locked: [false, false, false, false], marked: false, events: [], end: null, recorded: false,
+      seat: first < humans ? first : 0, handoff: false, queue: [], picks: []
     };
   }
 
@@ -105,7 +119,37 @@
     if (s.phase !== 'ready') return false;
     s.dice = rollsFor(s.seed)[s.turn].slice();
     s.phase = 'white'; s.marked = false; s.events = [];
+    openWhite(s);
     return true;
+  }
+
+  /* ---------- 同机多人：seat 是正拿着手机的真人 ---------- */
+  function humanCount(s) { return s.players.filter(function (p) { return !p.bot; }).length; }
+  function passTo(s, p) { s.handoff = p !== s.seat; s.seat = p; }
+  /* 白骰依次决定、一起公开。拿手机的人先选，行动玩家最后选并接着用彩骰，传递次数最少。
+     多人局里无格可划的人不必接手机。 */
+  function openWhite(s) {
+    var n = s.players.length, many = humanCount(s) > 1, q = [];
+    function add(p) { if (!s.players[p].bot && (!many || whiteOptions(s, p).length)) q.push(p); }
+    for (var k = 0; k < n; k++) if ((s.seat + k) % n !== s.active) add((s.seat + k) % n);
+    add(s.active);
+    s.queue = q.length ? q : [s.seat];
+    s.picks = s.players.map(function () { return null; });
+    passTo(s, s.queue[0]);
+  }
+  /* 记下当前真人的白骰决定，不改盘面。queue 清空后再 resolveWhite */
+  function submitWhite(s, c) {
+    if (s.phase !== 'white' || s.handoff || !s.queue.length) return false;
+    if (c && !has(whiteOptions(s, s.seat), c)) return false;
+    s.picks[s.seat] = c || null;
+    s.queue.shift();
+    if (s.queue.length) passTo(s, s.queue[0]);
+    return true;
+  }
+  /* 补上旧存档没有的字段 */
+  function upgrade(s) {
+    if (!s.queue) { s.seat = 0; s.handoff = false; s.queue = s.phase === 'white' ? [0] : []; s.picks = s.players.map(function () { return null; }); }
+    return s;
   }
   /* 行动一：所有人同时决定。picks[p] 为 {r,n} 或 null；全部按行动前的盘面校验 */
   function resolveWhite(s, picks) {
@@ -114,7 +158,7 @@
     if (!ok) return false;
     picks.forEach(function (c, p) { if (c) mark(s, p, c, 'white'); });
     s.marked = !!picks[s.active];
-    if (!closeRows(s)) s.phase = 'color';
+    if (!closeRows(s)) { s.phase = 'color'; if (!s.players[s.active].bot) passTo(s, s.active); }
     return true;
   }
   /* 行动二：仅行动玩家。两次都没划则记罚 */
@@ -145,6 +189,7 @@
     NEED: NEED, LAST: LAST, MAX_PEN: MAX_PEN, ASC: ASC, MAX_TURNS: MAX_TURNS, num: num, idx: idx, tri: tri,
     rollsFor: rollsFor, starter: starter, newGame: newGame, lastIdx: lastIdx, count: count, rowScore: rowScore,
     score: score, why: why, whiteOptions: whiteOptions, colorOptions: colorOptions, roll: roll,
+    humanCount: humanCount, submitWhite: submitWhite, upgrade: upgrade,
     resolveWhite: resolveWhite, resolveColor: resolveColor, ranking: ranking
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Engine = api;
