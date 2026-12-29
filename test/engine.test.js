@@ -97,8 +97,8 @@ test('骰子分布均匀', () => {
   for (let v = 1; v <= 6; v++) A.ok(Math.abs(c[v] / 30000 - 1) < 0.03, String(c));
 });
 test('批量整局：各人数、各难度都能终局', t => {
-  for (const lv of ['easy', 'normal']) for (let o = 1; o <= 4; o++) {
-    let sum = 0, turns = 0, pen = 0; const N = 500;
+  for (const lv of ['easy', 'normal', 'hard']) for (let o = 1; o <= 4; o++) {
+    let sum = 0, turns = 0, pen = 0; const N = lv === 'hard' ? 10 : 500;
     for (let k = 0; k < N; k++) {
       const s = play('g' + k, o, lv); turns = Math.max(turns, s.turn); pen += s.end === 'penalty';
       sum += s.players.reduce((a, p) => a + E.score(p), 0) / s.players.length;
@@ -120,6 +120,25 @@ test('老手强于新手', t => {
     win += d === 0 ? 0.5 : (d > 0) === (lv(0) === 'normal') ? 1 : 0;
   }
   t.diagnostic(`老手胜率 ${(win / N * 100).toFixed(1)}%`); A.ok(win / N > 0.55);
+});
+test('掌柜强于老手；同局面同决定；不改动盘面；不读真实骰序', t => {
+  for (const [n, N, least] of [[2, 200, 0.5], [4, 200, 0.25]]) {
+    let win = 0;
+    for (let k = 0; k < N; k++) {
+      const s = E.newGame({ seed: 'boss' + k, opponents: n - 1 }), h = k % n;
+      const as = (p, f) => { s.level = p === h ? 'hard' : 'normal'; return f(s, p); };
+      while (s.phase !== 'over') {
+        E.roll(s); E.resolveWhite(s, s.players.map((_, p) => as(p, B.white)));
+        if (s.phase === 'color') E.resolveColor(s, as(s.active, B.color));
+      }
+      const top = E.ranking(s).filter(x => x.rank === 1);
+      if (top.some(x => x.p === h)) win += 1 / top.length;
+    }
+    t.diagnostic(`${n} 人局掌柜胜率 ${(win / N * 100).toFixed(1)}%（均势为 ${100 / n}%）`); A.ok(win / N > least);
+  }
+  const s = E.newGame({ seed: 'P', opponents: 3, level: 'hard' }); A.equal(s.level, 'hard'); E.roll(s);
+  const before = JSON.stringify(s), a = B.white(s, 1); A.equal(JSON.stringify(s), before); A.deepEqual(B.white(s, 1), a);
+  s.seed = '别的种子'; A.deepEqual(B.white(s, 1), a);
 });
 
 test('同机多人：名字、人数上限、先手拿手机', () => {

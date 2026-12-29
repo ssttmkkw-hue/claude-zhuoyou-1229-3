@@ -17,7 +17,9 @@
 
   var cfg = Object.assign({ humans: 1, opp: 2, names: [], level: 'easy', calm: false, sound: true, taught: false }, load('cfg', {}));
   var best = Object.assign({ score: null, games: 0, wins: 0 }, load('best', {}));
-  var g = null, view = 'home', pick = null, armed = false, rolling = false, fresh = [], lockUntil = 0, seedText = '', sheet = null, tut = null, newBest = false, lastFocus = null;
+  var g = null, view = 'home', pick = null, armed = false, rolling = false, fresh = [], lockUntil = 0, seedText = '', sheet = null, tut = null, newBest = false, lastFocus = null, setup = false, pending = null;
+  var LEVEL = { easy: '新手', normal: '老手', hard: '掌柜' }, HIST = 20;
+  var hist = load('hist', []); if (!Array.isArray(hist)) hist = [];
 
   function saved() {
     var s = load('game', null);
@@ -44,9 +46,20 @@
     pick = null; armed = false; newBest = false; view = 'game'; sheet = null;
     save('game', g); hold(350); render();
   }
+  function setCfg(o) { // o：{ humans, opp, names, level }
+    cfg.humans = o.humans; cfg.opp = o.opp; cfg.level = o.level;
+    if (o.humans > 1) cfg.names = o.names.slice();
+    save('cfg', cfg);
+  }
+  function setupOf() {
+    var h = E.humanCount(g);
+    return { humans: h, opp: g.players.length - h, level: g.level, names: g.players.slice(0, h).map(function (p) { return p.name; }) };
+  }
   function begin() {
-    var seed = seedText.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 12) || randomSeed();
-    seedText = '';
+    var old = pending; pending = null;
+    if (old) setCfg(old);
+    var seed = old ? old.seed : seedText.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 12) || randomSeed();
+    if (!old) seedText = '';
     if (!cfg.taught) openTutorial(function () { start(seed); }); else start(seed);
   }
   function options() {
@@ -67,6 +80,8 @@
   function finish() {
     if (g.recorded) return;
     g.recorded = true; save('game', null); view = 'over'; newBest = false;
+    hist.unshift(Object.assign(setupOf(), { seed: g.seed, at: Date.now(), turns: g.turn + 1, rank: E.ranking(g).map(function (x) { return { name: nameOf(x.p), p: x.p, rank: x.rank, score: x.score }; }) }));
+    hist = hist.slice(0, HIST); save('hist', hist);
     if (many()) return; // 个人纪录只统计单人对电脑的局
     var my = E.score(g.players[0]);
     newBest = best.score === null || my > best.score;
@@ -114,10 +129,10 @@
       if (!g.dice) return nameOf(g.first) + '先掷出 6，先手。' + '白骰人人可用，彩骰只归行动者。';
       return '轮到' + nameOf(g.active) + (g.active === g.seat ? '掷骰，白骰、彩骰各有一次机会。' : many() ? '掷骰，白骰人人可用。' : '掷骰，白骰你也能用。');
     }
-    if (g.handoff) return '<b>请把手机交给' + nameOf(g.seat) + '</b><br>' + (g.phase === 'white' ? '白骰怎么用先保密，都选好再公开。' : '白骰结果已公开，接着用彩骰。');
+    if (g.handoff) return '<b>请把手机交给' + nameOf(g.seat) + '</b><br>' + (g.phase === 'white' ? '先保密，都选好再公开。' : '白骰结果已公开，接着用彩骰。');
     if (pick) {
       var s = skipped(pick.r, pick.n), lock = E.idx(pick.r, pick.n) === E.LAST;
-      return '<b>' + ROW[pick.r] + ' ' + pick.n + '：+' + delta(pick) + ' 分</b>，' + (lock ? '并锁行。' : '') + (s.length ? '永久放弃 ' + s.join('、') : '不跳过任何格');
+      return '<b>' + ROW[pick.r] + ' ' + pick.n + '：+' + delta(pick) + ' 分</b>，' + (lock ? '并锁行。' : '') + (s.length ? '永久放弃 ' + (s.length > 3 ? s[0] + ' 至 ' + s[s.length - 1] + '，共 ' + s.length + ' 格' : s.join('、')) : '不跳过任何格');
     }
     if (armed) return '<b>▲ 不划就要糊锅，扣 5 分。</b>再点一次确认。';
     var none = !options().length;
@@ -216,17 +231,21 @@
     return '<div class="seg" role="group" aria-label="' + title + '">' + list.map(function (o) { return btn('set', o[1], o[0] === cur ? 'on' : '', 'data-key="' + name + o[0] + '" data-k="' + name + '" data-v="' + o[0] + '" aria-pressed="' + (o[0] === cur) + '"'); }).join('') + '</div>';
   }
   function soundBtn() { return btn('sound', '声音：' + (cfg.sound ? '开' : '关'), 'second'); }
+  function setupText(o) {
+    return (o.humans > 1 ? o.humans + ' 位真人' : '单人') + (o.opp ? '对 ' + o.opp + ' 位' + LEVEL[o.level] + '电脑' : '');
+  }
   function homeHtml() {
     var s = saved();
     return '<main class="home">' + A.hero() + '<h1>夜市火候</h1><p class="lead">掷骰、划格、锁行。跳过的格再也补不回来。</p>' +
       (s ? btn('resume', '继续上一局<small>第 ' + (s.turn + 1) + ' 轮 · ' + (E.humanCount(s) > 1 ? s.players.map(function (p) { return esc(p.name); }).join('、') : '我的 ' + E.score(s.players[0]) + ' 分') + '</small>', 'main big') : '') +
       btn('new', '开始新局', (s ? 'second' : 'main') + ' big') +
-      '<div class="card"><span class="lb">真人（同一台设备轮流）</span>' + seg('humans', [1, 2, 3, 4, 5].map(function (n) { return [n, n]; }), cfg.humans, '真人人数') +
+      btn('setup', '<span>' + setupText(cfg) + '</span><b>' + (setup ? '收起 ▲' : '修改 ▼') + '</b>', 'second sum1', 'aria-expanded="' + setup + '" aria-label="本局设置：' + setupText(cfg) + '，' + (setup ? '收起' : '修改') + '"') +
+      (setup ? '<div class="card"><span class="lb">真人（同一台设备轮流）</span>' + seg('humans', [1, 2, 3, 4, 5].map(function (n) { return [n, n]; }), cfg.humans, '真人人数') +
       (cfg.humans > 1 ? '<div class="names">' + [0, 1, 2, 3, 4].slice(0, cfg.humans).map(function (p) { return '<input data-name="' + p + '" maxlength="4" autocomplete="off" spellcheck="false" aria-label="第 ' + (p + 1) + ' 位名字" placeholder="玩家' + (p + 1) + '" value="' + esc(cfg.names[p] || '') + '">'; }).join('') + '</div>' : '') +
       (cfg.humans < 5 ? '<span class="lb">电脑对手</span>' + seg('opp', oppRange(cfg.humans).map(function (n) { return [n, n]; }), cfg.opp, '电脑人数') : '') +
-      (cfg.opp ? '<span class="lb">电脑水平</span>' + seg('level', [['easy', '新手'], ['normal', '老手']], cfg.level, '电脑水平') : '') +
-      '<label for="seed">种子（可留空，相同种子骰子相同）</label><input id="seed" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="随机" value="' + esc(seedText) + '"></div>' +
-      btn('help', '图解教程', 'second') + '<div class="two">' + soundBtn() + btn('calm', '动态效果：' + (cfg.calm ? '减少' : '正常'), 'second') + '</div>' +
+      (cfg.opp ? '<span class="lb">电脑水平</span>' + seg('level', ['easy', 'normal', 'hard'].map(function (k) { return [k, LEVEL[k]]; }), cfg.level, '电脑水平') : '') +
+      '<label for="seed">种子（可留空，相同种子骰子相同）</label><input id="seed" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="随机" value="' + esc(seedText) + '"></div>' : '') +
+      '<div class="two">' + btn('help', '图解教程', 'second') + btn('hist', '历史战绩', 'second') + '</div><div class="two">' + soundBtn() + btn('calm', '动态效果：' + (cfg.calm ? '减少' : '正常'), 'second') + '</div>' +
       '<p class="rec">单人最佳 <b>' + (best.score === null ? '—' : best.score) + '</b> · 已玩 ' + best.games + ' 局 · 夺冠 ' + best.wins + ' 局</p></main>';
   }
   function overHtml() {
@@ -290,7 +309,19 @@
   function dialog(title, body, acts) {
     return '<div class="mask"><div class="dlg" role="dialog" aria-modal="true" aria-label="' + title + '" tabindex="-1"><h2>' + title + '</h2>' + body + '<div class="acts">' + acts + '</div></div></div>';
   }
+  function histHtml() {
+    var solo = hist.filter(function (x) { return x.humans === 1; }), sum = 0;
+    solo.forEach(function (x) { sum += x.rank.filter(function (y) { return y.p === 0; })[0].score; });
+    var h = hist.map(function (x, i) {
+      var t = new Date(x.at), me = x.humans > 1 ? x.rank[0] : x.rank.filter(function (y) { return y.p === 0; })[0];
+      var win = me.rank === 1, two = function (n) { return (n < 10 ? '0' : '') + n; };
+      return '<li><div><b>' + (x.humans > 1 ? '★ ' + x.rank.filter(function (y) { return y.rank === 1; }).map(function (y) { return esc(y.name); }).join('、') + '胜' : (win ? '★ ' : '') + '第 ' + me.rank + ' 名') + ' · ' + me.score + ' 分</b><small>' + setupText(x) + '</small><small>' + (t.getMonth() + 1) + '/' + t.getDate() + ' ' + two(t.getHours()) + ':' + two(t.getMinutes()) + ' · ' + x.turns + ' 轮 · 种子 ' + esc(x.seed) + '</small></div>' +
+        btn('replay', '重玩', 'second', 'data-i="' + i + '" aria-label="用种子 ' + esc(x.seed) + ' 重玩"') + '</li>';
+    }).join('');
+    return dialog('历史战绩', hist.length ? (solo.length ? '<p class="rec">最近 ' + solo.length + ' 局单人平均 <b>' + (sum / solo.length).toFixed(1) + '</b> 分</p>' : '') + '<ul class="hist" tabindex="0">' + h + '</ul>' : '<p class="rec">还没有打完的局。打完后，这里会记下最近 ' + HIST + ' 局。</p>', btn('close', '关闭', 'main'));
+  }
   function sheetHtml() {
+    if (sheet === 'hist') return histHtml();
     if (sheet === 'exit') return dialog('先收一下摊？', '<p>进度已保存在本机，回首页后可以继续。放弃则删除这一局，不计入纪录。</p>', '<div class="stack">' + btn('close', '继续玩', 'main') + btn('leave', '保存并回首页', 'second') + soundBtn() + btn('drop', '放弃这一局', 'second bad') + '</div>');
     if (sheet === 'over') return dialog('开始新局？', '<p>上一局还没打完，开新局会覆盖它。</p>', btn('close', '取消', 'second') + btn('newok', '开新局', 'main'));
     var pl = g.players[sheet], h = '';
@@ -328,7 +359,7 @@
     leave: function () { go('home'); },
     home: function () { go('home'); },
     drop: function () { save('game', null); g = null; go('home'); },
-    close: function () { sheet = null; hold(200); render(); },
+    close: function () { sheet = null; pending = null; hold(200); render(); },
     sheet: function (b) { sheet = +b.dataset.p; render(); },
     next: function () { sheet = (sheet + 1) % g.players.length; render(); },
     take: function () { g.handoff = false; hold(250); save('game', g); render(); },
@@ -336,7 +367,10 @@
     opt: function (b) { choose(+b.dataset.r, +b.dataset.n); },
     undo: function () { pick = null; armed = false; render(); },
     ok: confirmPick,
-    again: function () { var s = g.seed; cfg.humans = E.humanCount(g); cfg.opp = g.players.length - cfg.humans; if (cfg.humans > 1) cfg.names = g.players.slice(0, cfg.humans).map(function (p) { return p.name; }); cfg.level = g.level; save('cfg', cfg); start(s); },
+again: function () { setCfg(setupOf()); start(g.seed); },
+    setup: function () { setup = !setup; render(); },
+    hist: function () { sheet = 'hist'; render(); },
+    replay: function (b) { pending = hist[+b.dataset.i]; sheet = null; acts.new(); },
     fresh: function () { start(randomSeed()); },
     tskip: function () { if (tut.i === 4) { tut.i = 0; render(); } else closeTutorial(); },
     tnext: function () { if (tut.i === 4) closeTutorial(); else { tut.i++; hold(200); render(); } },

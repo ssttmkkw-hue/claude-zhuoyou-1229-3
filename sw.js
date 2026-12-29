@@ -1,5 +1,5 @@
 /* 仅用于 http(s) 部署后的断网重开：联网时取最新，断网时用缓存。双击打开不经过这里。 */
-var NAME = 'yeshi-v2';
+var NAME = 'yeshi-v3';
 var FILES = ['./', 'index.html', 'icon.svg', 'css/style.css', 'js/engine.js', 'js/bot.js', 'js/art.js', 'js/sound.js', 'js/app.js'];
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(NAME).then(function (c) { return c.addAll(FILES); }).then(function () { return self.skipWaiting(); }));

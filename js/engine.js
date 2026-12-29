@@ -64,7 +64,7 @@
     }
     var seed = String(o.seed), first = starter(seed, count);
     return {
-      v: 1, seed: seed, level: o.level === 'easy' ? 'easy' : 'normal', players: players,
+      v: 1, seed: seed, level: o.level === 'easy' || o.level === 'hard' ? o.level : 'normal', players: players,
       first: first, active: first, turn: 0, phase: 'ready', dice: null,
       locked: [false, false, false, false], marked: false, events: [], end: null, recorded: false,
       seat: first < humans ? first : 0, handoff: false, queue: [], picks: []
